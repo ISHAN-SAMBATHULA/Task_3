@@ -9,7 +9,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Callable, Iterator, Optional
+from dataclasses import dataclass, field
+from typing import Any, Callable, Iterator, Optional
 
 import numpy as np
 from google import genai
@@ -94,6 +95,20 @@ def _read_bounded(resp, max_bytes: int) -> bytes:
     if max_bytes > 0 and len(raw_bytes) > max_bytes:
         raise ValueError(f"HTTP response exceeded max_response_bytes ({max_bytes} bytes).")
     return raw_bytes
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    id: str
+    name: str
+    arguments: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class ToolTurnResponse:
+    text: str = ""
+    tool_calls: list[ToolCall] = field(default_factory=list)
+    raw_content: Any = None
 
 
 class GeminiClient:
@@ -199,6 +214,106 @@ class GeminiClient:
                 log.warning("Gemini API %s - retrying in %.1fs", e.code, wait)
                 time.sleep(wait)
                 delay = min(delay * 2, 60)
+
+    def generate_with_tools(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        *,
+        system: Optional[str] = None,
+        temperature: float = 0.2,
+    ) -> ToolTurnResponse:
+        """Run one conversational turn with native Gemini function declarations."""
+        declarations = [
+            types.FunctionDeclaration(
+                name=t["function"]["name"],
+                description=t["function"].get("description", ""),
+                parameters_json_schema=t["function"].get("parameters", {"type": "object", "properties": {}}),
+            )
+            for t in tools
+        ]
+        gemini_tools = [types.Tool(function_declarations=declarations)] if declarations else None
+
+        contents: list[types.Content] = []
+        pending_tool_parts: list[types.Part] = []
+
+        def _flush_tool_parts() -> None:
+            if pending_tool_parts:
+                contents.append(types.Content(role="user", parts=list(pending_tool_parts)))
+                pending_tool_parts.clear()
+
+        for msg in messages:
+            role = msg.get("role", "user")
+            if role == "tool":
+                pending_tool_parts.append(
+                    types.Part.from_function_response(
+                        name=msg["name"],
+                        response={"result": msg.get("content", "")},
+                    )
+                )
+                continue
+            _flush_tool_parts()
+            if role == "assistant":
+                raw_c = msg.get("raw_content")
+                if raw_c is not None:
+                    contents.append(raw_c)
+                    continue
+                parts: list[types.Part] = []
+                if msg.get("content"):
+                    parts.append(types.Part(text=str(msg["content"])))
+                for tc in msg.get("tool_calls") or []:
+                    parts.append(
+                        types.Part.from_function_call(
+                            name=tc["name"],
+                            args=dict(tc.get("arguments") or {}),
+                        )
+                    )
+                if parts:
+                    contents.append(types.Content(role="model", parts=parts))
+            else:
+                contents.append(types.Content(role="user", parts=[types.Part(text=str(msg.get("content", "")))]))
+        _flush_tool_parts()
+
+        cfg = types.GenerateContentConfig(
+            system_instruction=system,
+            temperature=temperature,
+            tools=gemini_tools,
+        )
+        resp = self._call(
+            lambda: self.client.models.generate_content(
+                model=self.s.gen_model,
+                contents=contents,
+                config=cfg,
+            )
+        )
+
+        text_parts: list[str] = []
+        calls: list[ToolCall] = []
+        raw_content = None
+        candidates = getattr(resp, "candidates", None) or []
+        if candidates and getattr(candidates[0], "content", None) is not None:
+            raw_content = candidates[0].content
+            for idx, part in enumerate(getattr(raw_content, "parts", None) or []):
+                fc = getattr(part, "function_call", None)
+                if fc is not None:
+                    args = dict(getattr(fc, "args", None) or {})
+                    calls.append(
+                        ToolCall(
+                            id=getattr(fc, "id", None) or f"call_{len(calls) + 1}_{idx}",
+                            name=fc.name,
+                            arguments=args,
+                        )
+                    )
+                elif getattr(part, "text", None):
+                    text_parts.append(part.text)
+        elif getattr(resp, "text", None):
+            text_parts.append(resp.text)
+
+        return ToolTurnResponse(
+            text="\n".join(text_parts).strip(),
+            tool_calls=calls,
+            raw_content=raw_content,
+        )
 
 
 class OpenAICompatibleClient:
@@ -445,6 +560,86 @@ class OpenAICompatibleClient:
                 log.warning("URL error on /chat/completions (%s) - retrying in %.1fs", e.reason, delay)
                 time.sleep(delay)
                 delay = min(delay * 2, 60)
+
+    def generate_with_tools(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        *,
+        system: Optional[str] = None,
+        temperature: float = 0.2,
+    ) -> ToolTurnResponse:
+        """Run one conversational turn with OpenAI/Spark function calling."""
+        api_messages: list[dict[str, Any]] = []
+        if system:
+            api_messages.append({"role": "system", "content": system})
+        for msg in messages:
+            role = msg.get("role", "user")
+            if role == "tool":
+                api_messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": msg.get("tool_call_id", ""),
+                        "name": msg.get("name", ""),
+                        "content": str(msg.get("content", "")),
+                    }
+                )
+            elif role == "assistant":
+                entry: dict[str, Any] = {"role": "assistant", "content": msg.get("content") or ""}
+                if msg.get("tool_calls"):
+                    entry["tool_calls"] = [
+                        {
+                            "id": tc["id"],
+                            "type": "function",
+                            "function": {
+                                "name": tc["name"],
+                                "arguments": json.dumps(tc.get("arguments") or {}),
+                            },
+                        }
+                        for tc in msg["tool_calls"]
+                    ]
+                api_messages.append(entry)
+            else:
+                api_messages.append({"role": "user", "content": str(msg.get("content", ""))})
+
+        payload: dict[str, Any] = {
+            "model": self.s.spark_model,
+            "messages": api_messages,
+            "temperature": temperature,
+            "stream": False,
+        }
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
+
+        data = self._post_json("/chat/completions", payload)
+        choices = data.get("choices") or []
+        if not choices:
+            return ToolTurnResponse()
+        message = choices[0].get("message") or {}
+        text = (message.get("content") or "").strip()
+        calls: list[ToolCall] = []
+        for idx, raw_tc in enumerate(message.get("tool_calls") or []):
+            fn = raw_tc.get("function") or {}
+            raw_args = fn.get("arguments")
+            if isinstance(raw_args, dict):
+                parsed_args = raw_args
+            elif isinstance(raw_args, str) and raw_args.strip():
+                try:
+                    decoded = json.loads(raw_args)
+                    parsed_args = decoded if isinstance(decoded, dict) else {"_raw": raw_args}
+                except json.JSONDecodeError:
+                    parsed_args = {"_raw": raw_args}
+            else:
+                parsed_args = {}
+            calls.append(
+                ToolCall(
+                    id=raw_tc.get("id") or f"call_{idx + 1}",
+                    name=fn.get("name") or "",
+                    arguments=parsed_args,
+                )
+            )
+        return ToolTurnResponse(text=text, tool_calls=calls)
 
 
 SparkClient = OpenAICompatibleClient

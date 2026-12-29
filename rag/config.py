@@ -60,6 +60,12 @@ class Settings:
     multi_query_count: int = 3
     max_query_chars: int = 2000
 
+    # --- Single Agent ---
+    agent_max_steps: int = 6
+    agent_max_tool_calls: int = 12
+    agent_max_output_chars: int = 4000
+    agent_temperature: float = 0.2
+
     @property
     def index_dir(self) -> Path:
         return self.data_dir / "index"
@@ -124,4 +130,8 @@ class Settings:
             mmr_lambda=float(os.getenv("MMR_LAMBDA") or cls.mmr_lambda),
             multi_query_count=int(os.getenv("MULTI_QUERY_COUNT") or cls.multi_query_count),
             max_query_chars=int(os.getenv("MAX_QUERY_CHARS") or cls.max_query_chars),
+            agent_max_steps=int(os.getenv("AGENT_MAX_STEPS") or cls.agent_max_steps),
+            agent_max_tool_calls=int(os.getenv("AGENT_MAX_TOOL_CALLS") or cls.agent_max_tool_calls),
+            agent_max_output_chars=int(os.getenv("AGENT_MAX_OUTPUT_CHARS") or cls.agent_max_output_chars),
+            agent_temperature=float(os.getenv("AGENT_TEMPERATURE") or cls.agent_temperature),
         )

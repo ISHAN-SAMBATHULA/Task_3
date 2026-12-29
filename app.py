@@ -11,6 +11,7 @@ from typing import Optional
 import numpy as np
 import streamlit as st
 
+from rag.agent import RuleBasedDemoClient, SingleAgent
 from rag.chunking import STRATEGY_DESCRIPTIONS, compare_strategies
 from rag.config import Settings
 from rag.gemini_client import create_client, redact_secrets
@@ -25,6 +26,7 @@ from rag.retrieval import (
     list_retrieval_pipelines,
 )
 from rag.store import VectorStore
+from rag.tools import build_default_registry
 
 st.set_page_config(page_title="Multi-Strategy RAG", page_icon="📚", layout="wide")
 BASE = Settings.from_env()
@@ -230,6 +232,7 @@ def build_chat_retrieve_kwargs(
 # --------------------------------------------------------------------------- state
 ss = st.session_state
 ss.setdefault("messages", [])
+ss.setdefault("agent_messages", [])
 ss.setdefault("uploader_key", 0)
 ss.setdefault("ingest_log", [])
 
@@ -667,7 +670,7 @@ with st.sidebar:
 # --------------------------------------------------------------------------- main mode switcher
 mode = st.radio(
     "Mode",
-    ["💬 Chat", "🔬 Retrieval Lab", "🧩 Chunking Lab (Offline Preview)"],
+    ["💬 Chat", "🤖 Agent", "🔬 Retrieval Lab", "🧩 Chunking Lab (Offline Preview)"],
     horizontal=True,
     label_visibility="collapsed",
 )
@@ -747,6 +750,116 @@ if mode == "💬 Chat":
                     "On free tiers this is often a rate limit (429). Wait a minute, or try "
                     "`gemini-3.5-flash-lite` or another configured provider."
                 )
+
+elif mode == "🤖 Agent":
+    st.header("🤖 Single Agent with Tools")
+    st.caption(
+        "Single tool-calling agent equipped with basic tools (calculator, datetime, unit converter, "
+        "text analyzer, JSON inspector) and RAG knowledge-base tools."
+    )
+
+    all_tool_names = [
+        "calculator",
+        "current_datetime",
+        "unit_converter",
+        "text_analyzer",
+        "json_inspector",
+        "list_documents",
+        "rag_search",
+    ]
+    a_col1, a_col2, a_col3 = st.columns([2, 1, 1])
+    selected_tools = a_col1.multiselect(
+        "Enabled tools",
+        options=all_tool_names,
+        default=all_tool_names,
+        key="agent_enabled_tools",
+    )
+    agent_max_steps = a_col2.slider("Max steps", 1, 12, BASE.agent_max_steps, key="agent_max_steps")
+    use_offline_demo = a_col3.checkbox(
+        "Offline demo mode",
+        value=not can_generate,
+        help="Uses deterministic local RuleBasedDemoClient (zero API keys required).",
+        key="agent_offline_demo",
+    )
+
+    for m in ss.agent_messages:
+        with st.chat_message(m["role"]):
+            st.markdown(m["content"])
+            if m.get("steps"):
+                with st.expander(f"🔧 Tool trace ({len(m['steps'])} calls)"):
+                    for st_item in m["steps"]:
+                        badge = "✅" if st_item["ok"] else "❌"
+                        st.markdown(
+                            f"**Step {st_item['step']} · `{st_item['tool_name']}`** {badge} "
+                            f"(`{st_item['duration_ms']:.1f} ms`)"
+                        )
+                        st.code(json.dumps(st_item["arguments"], ensure_ascii=False), language="json")
+                        st.caption(st_item["observation"][:500])
+
+    if st.button("Clear agent history", key="clear_agent_history"):
+        ss.agent_messages = []
+        st.rerun()
+
+    can_run_agent = bool(selected_tools) and (use_offline_demo or can_generate)
+    if not use_offline_demo and not can_generate:
+        st.info("Add an API key in the sidebar or enable **Offline demo mode** to run tools with zero keys.")
+
+    agent_prompt = st.chat_input(
+        "Ask the agent (e.g. 'Calculate sqrt(144) * 25 and convert 5 km to mi')…",
+        disabled=not can_run_agent,
+        key="agent_chat_input",
+    )
+    if agent_prompt:
+        history = [{"role": m["role"], "content": m["content"]} for m in ss.agent_messages]
+        ss.agent_messages.append({"role": "user", "content": agent_prompt})
+        with st.chat_message("user"):
+            st.markdown(agent_prompt)
+
+        with st.chat_message("assistant"):
+            try:
+                active_agent_client = RuleBasedDemoClient() if use_offline_demo else client
+                reg = build_default_registry(
+                    store=store,
+                    client=client if can_embed else None,
+                    settings=cfg,
+                    include_rag=True,
+                    enabled_tools=selected_tools,
+                )
+                agent = SingleAgent(
+                    active_agent_client,
+                    reg,
+                    cfg,
+                    max_steps=int(agent_max_steps),
+                )
+                with st.spinner("Running agent & tools…"):
+                    result = agent.run(agent_prompt, history=history)
+                st.markdown(result.answer)
+                trace_dicts = [
+                    {
+                        "step": s_rec.step,
+                        "tool_name": s_rec.tool_name,
+                        "arguments": s_rec.arguments,
+                        "observation": s_rec.observation,
+                        "ok": s_rec.ok,
+                        "duration_ms": s_rec.duration_ms,
+                    }
+                    for s_rec in result.steps
+                ]
+                if trace_dicts:
+                    with st.expander(f"🔧 Tool trace ({len(trace_dicts)} calls)"):
+                        for st_item in trace_dicts:
+                            badge = "✅" if st_item["ok"] else "❌"
+                            st.markdown(
+                                f"**Step {st_item['step']} · `{st_item['tool_name']}`** {badge} "
+                                f"(`{st_item['duration_ms']:.1f} ms`)"
+                            )
+                            st.code(json.dumps(st_item["arguments"], ensure_ascii=False), language="json")
+                            st.caption(st_item["observation"][:500])
+                ss.agent_messages.append(
+                    {"role": "assistant", "content": result.answer, "steps": trace_dicts}
+                )
+            except Exception as e:
+                st.error(f"Agent failed: {redact_secrets(str(e), api_key, spark_api_key)}")
 
 elif mode == "🔬 Retrieval Lab":
     st.header("🔬 Retrieval Lab")

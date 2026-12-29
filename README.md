@@ -1,6 +1,6 @@
-# Multi-Strategy RAG System (Week 1 Chunking + Week 2 Retrieval Pipelines)
+# Multi-Strategy RAG + Single Agent System (Week 1 Chunking + Week 2 Retrieval + Week 3 Agent)
 
-A local-first Retrieval-Augmented Generation (RAG) system supporting **five pluggable chunking strategies** (`fixed`, `recursive`, `sentence`, `markdown`, `semantic`), **six pluggable retrieval pipelines** (`hybrid`, `dense`, `sparse`, `mmr`, `rerank`, `multi_query`), offline **Chunking Lab** and **Retrieval Lab** comparison & evaluation (`HitRate@K`, `Recall@K`, `MRR@K`, `NDCG@K`), and flexible **Gemini Flash** or **Spark / OpenAI-compatible** API configuration.
+A local-first Retrieval-Augmented Generation (RAG) & Single-Agent system supporting **five pluggable chunking strategies** (`fixed`, `recursive`, `sentence`, `markdown`, `semantic`), **six pluggable retrieval pipelines** (`hybrid`, `dense`, `sparse`, `mmr`, `rerank`, `multi_query`), a **Single Agent with basic + RAG tools** (`calculator`, `current_datetime`, `unit_converter`, `text_analyzer`, `json_inspector`, `list_documents`, `rag_search`), offline **Chunking Lab** & **Retrieval Lab**, and flexible **Gemini Flash** or **Spark / OpenAI-compatible** API configuration.
 
 | Piece | Implementation |
 |---|---|
@@ -9,8 +9,9 @@ A local-first Retrieval-Augmented Generation (RAG) system supporting **five plug
 | **Vector DB** | **FAISS** (`IndexIDMap2` + `IndexFlatIP`, cosine) saved to disk, with **SQLite** holding chunks, strategy metadata, and raw vectors (auto-rebuilds FAISS if lost) |
 | **Retrieval** | **6 pipelines** (`hybrid`, `dense`, `sparse`, `mmr`, `rerank`, `multi_query`) with metadata/score filters (`doc_filter`, `strategy_filter`, `min_score`) and offline BM25 support |
 | **Retrieval Lab** | Side-by-side pipeline comparison (`compare_retrievers`) & IR evaluation (`evaluate_retrieval`: `HitRate@K`, `Recall@K`, `MRR@K`, `NDCG@K`) in CLI (`--compare`) and Streamlit UI |
-| **Generation** | Gemini Flash (`gemini-3.5-flash`, `gemini-3.5-flash-lite`) or Spark / OpenAI-compatible endpoints (streaming), grounded answers with `[n]` citations |
-| **Frontend** | Streamlit: provider & model configuration, strategy-aware ingestion, retrieval pipeline controls & filters, Chat, **🔬 Retrieval Lab**, and **🧩 Chunking Lab** |
+| **Generation** | Gemini Flash (`gemini-3.5-flash`, `gemini-3.5-flash-lite`) or Spark / OpenAI-compatible endpoints (streaming + native tool calling) |
+| **Single Agent** | Bounded multi-step tool-calling agent (`rag/agent.py` + `rag/tools.py`) with AST-safe `calculator`, `current_datetime`, `unit_converter`, `text_analyzer`, `json_inspector`, `list_documents`, `rag_search`, plus offline demo |
+| **Frontend** | Streamlit: provider & model configuration, Chat, **🤖 Agent**, **🔬 Retrieval Lab**, and **🧩 Chunking Lab** |
 
 ## Architecture
 
@@ -71,29 +72,47 @@ A local-first Retrieval-Augmented Generation (RAG) system supporting **five plug
     - `NDCG@K` (`ndcg`): Normalized Discounted Cumulative Gain across top-K ranks.
     - `avg_latency_ms`: average per-query retrieval latency in milliseconds.
 
+## Single Agent with Tools (Week 3)
+
+`SingleAgent` (`rag/agent.py`) runs a bounded multi-step tool-calling loop with native Gemini / OpenAI-compatible function calling, a structured JSON ReAct fallback for text-only clients, prompt-injection delimiters (`<tool_output>`), secret redaction, and an offline `RuleBasedDemoClient`:
+
+| Tool | Purpose | Safety / Validation |
+|---|---|---|
+| `calculator` | Math expressions (`+ - * / // % **`, `sqrt`, `sin`, `cos`, `log`, `pi`, `e`) | Restricted Python `ast` evaluator (zero `eval`/`exec`, exponent & range caps) |
+| `current_datetime` | Date, time, weekday, and ISO-8601 timestamp | Bounded UTC offset `[-12, 14]` |
+| `unit_converter` | Length, mass, temperature (`C/F/K`), data (`B..TB`, `KiB..GiB`), time | Category compatibility checks |
+| `text_analyzer` | Characters, words, sentences, lines, reading time, top keywords | 50,000-char input cap |
+| `json_inspector` | JSON validation + dot-path extraction | 100,000-char input cap |
+| `list_documents` | Lists indexed documents & chunking strategies in `VectorStore` | Read-only store query |
+| `rag_search` | Searches indexed knowledge base across any of the 6 retrieval pipelines | Auto-falls back to offline `sparse` when no embedding key is set |
+
 ## Project Layout
 
 ```
-├── app.py                   # Streamlit frontend (Chat + 🔬 Retrieval Lab + 🧩 Chunking Lab + Provider UI)
+├── app.py                   # Streamlit frontend (Chat + 🤖 Agent + 🔬 Retrieval Lab + 🧩 Chunking Lab)
+├── agent.py                 # CLI: run SingleAgent with tools (--list-tools, --offline-demo, --trace, --interactive)
 ├── ingest.py                # CLI: ingest / compare / dry-run / list / delete
 ├── query.py                 # CLI: ask questions, run retrieval pipelines (--pipeline), compare (--compare)
 ├── requirements.txt
 ├── .env.example             # copy to .env
 ├── rag/
-│   ├── config.py            # Settings (env + defaults, Gemini Flash, Spark, chunking & retrieval params)
-│   ├── gemini_client.py     # GeminiClient, OpenAICompatibleClient (SparkClient), create_client, redact_secrets
-│   ├── loaders.py           # PDF / DOCX / TXT / MD loaders
+│   ├── config.py            # Settings (env + defaults, Gemini Flash, Spark, chunking, retrieval & agent params)
+│   ├── gemini_client.py     # GeminiClient, OpenAICompatibleClient (SparkClient), generate_with_tools, redact_secrets
+│   ├── loaders.py           # PDF / DOCX / TXT / MD loaders + filename sanitization
 │   ├── chunking.py          # Chunker protocol, 5 strategies, registry & compare_strategies
 │   ├── store.py             # persistent FAISS + SQLite store (metadata filtering, embeddings, schema migration)
 │   ├── retrieval.py         # 6 retrieval pipelines, BM25Index, compare_retrievers, evaluate_retrieval
+│   ├── tools.py             # ToolRegistry, JSON-schema validation, 7 sandboxed basic + RAG tools
+│   ├── agent.py             # SingleAgent multi-step loop, AgentStep/AgentResult, RuleBasedDemoClient
 │   └── pipeline.py          # IngestionPipeline (ingest, dry_run, preview, compare), RAGPipeline
 ├── data/sample/rag_overview.md
 ├── data/index/              # created on real ingest – persistent FAISS + SQLite
 ├── data/uploads/            # originals uploaded via the UI
 └── tests/
-    ├── test_offline.py      # offline integration tests (zero API keys needed)
+    ├── test_offline.py      # offline integration, security & performance tests
     ├── test_chunking.py     # unit tests for all 5 chunking strategies
-    └── test_retrieval.py    # offline unit & integration tests for all 6 retrieval pipelines, filters, eval & CLI
+    ├── test_retrieval.py    # offline unit & integration tests for all 6 retrieval pipelines, filters, eval & CLI
+    └── test_agent.py        # offline unit & integration tests for tools, tool calling, SingleAgent & CLI
 ```
 
 ## Setup
@@ -120,6 +139,7 @@ A local-first Retrieval-Augmented Generation (RAG) system supporting **five plug
    python tests/test_offline.py
    python tests/test_chunking.py
    python tests/test_retrieval.py
+   python tests/test_agent.py
    pytest
    ```
 5. **Run the app**
@@ -165,6 +185,14 @@ python query.py "FAISS SQLite persistence" --pipeline multi_query --num-queries 
 
 # Side-by-side pipeline comparison (works offline for sparse/rerank/multi_query when no key is set)
 python query.py "How does hybrid retrieval work?" --compare --top-k 5
+```
+
+### CLI (`agent.py` — Week 3 Single Agent)
+```bash
+python agent.py --list-tools
+python agent.py --offline-demo "Calculate sqrt(144) * 25 and convert 5 km to mi" --trace
+python agent.py "What is 18% of 2450 and what day of the week is today?" --trace
+python agent.py --interactive --trace
 ```
 > If you ingest from the CLI while Streamlit is running, click **↻ Reload index from disk** in the sidebar.
 
@@ -229,6 +257,8 @@ All configuration fields in `rag/config.py` (`Settings.from_env()`):
 | `DATA_DIR` | `./data` | Location of `index/` and `uploads/` |
 | `MAX_FILE_BYTES` / `MAX_PDF_PAGES` | `52428800` / `1000` | Per-file size cap (50 MiB) and max PDF pages |
 | `MAX_RESPONSE_BYTES` | `16777216` | HTTP response byte cap (16 MiB) |
+| `AGENT_MAX_STEPS` / `AGENT_MAX_TOOL_CALLS` | `6` / `12` | Max agent loop steps and tool calls per query |
+| `AGENT_MAX_OUTPUT_CHARS` / `AGENT_TEMPERATURE` | `4000` / `0.2` | Tool observation cap and agent generation temperature |
 
 ## Verification
 
@@ -238,6 +268,7 @@ All unit and integration tests run offline with zero API keys:
 python tests/test_offline.py
 python tests/test_chunking.py
 python tests/test_retrieval.py
+python tests/test_agent.py
 pytest
 ```
 
@@ -246,6 +277,7 @@ On Windows with the project virtual environment:
 .venv\Scripts\python.exe tests\test_offline.py
 .venv\Scripts\python.exe tests\test_chunking.py
 .venv\Scripts\python.exe tests\test_retrieval.py
+.venv\Scripts\python.exe tests\test_agent.py
 .venv\Scripts\python.exe -m pytest tests
 ```
 
