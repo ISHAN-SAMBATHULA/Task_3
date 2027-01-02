@@ -49,6 +49,7 @@ def _create_embed_client(settings: Settings):
 
 
 def _build_parser() -> argparse.ArgumentParser:
+    """Construct the CLI argument parser for single-pipeline querying and comparison."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("question", help="User question or search query")
     ap.add_argument(
@@ -75,6 +76,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _effective_alpha(pipeline: str, args: argparse.Namespace, settings: Settings) -> float:
+    """Determine the dense-vs-BM25 weight from the active pipeline and CLI flags."""
     if pipeline == "sparse":
         return 0.0
     if pipeline == "dense":
@@ -87,6 +89,7 @@ def _effective_alpha(pipeline: str, args: argparse.Namespace, settings: Settings
 
 
 def _require_embedding_client(settings: Settings):
+    """Return an embedding-capable client or raise a clear error if only generation keys exist."""
     if not settings.has_embedding_key() and settings.has_generation_key():
         raise ValueError(
             "Embedding API key is missing (set GEMINI_API_KEY or SPARK_EMBED_MODEL with SPARK_API_KEY), "
@@ -101,6 +104,7 @@ def _resolve_client_and_compare_config(
     active_pipeline: str,
     eff_alpha: float,
 ) -> tuple[object, Optional[list[str]], dict]:
+    """Select the appropriate client (or offline None) and pipeline options for query/compare modes."""
     has_embed = settings.has_embedding_key()
     llm_needed_for_retrieval = args.llm_rerank or args.llm_expand
 
@@ -127,6 +131,7 @@ def _resolve_client_and_compare_config(
         if args.min_score is not None:
             compare_kwargs["min_score"] = args.min_score
 
+        # Only build a generation-only wrapper when --llm-rerank/--llm-expand runs without an embedding key
         if llm_needed_for_retrieval and not has_embed:
             gen_client = _GenerationOnlyClient(create_client(settings), settings.embed_dim)
         elif llm_needed_for_retrieval:
@@ -191,6 +196,7 @@ def _build_retrieve_kwargs(
     settings: Settings,
     eff_top_k: int,
 ) -> dict:
+    """Assemble pipeline-specific keyword arguments and metadata filters for RAGPipeline.retrieve()."""
     kwargs: dict = {
         "top_k": eff_top_k,
         "doc_filter": args.doc_filter,
@@ -217,6 +223,7 @@ def _build_retrieve_kwargs(
 
 
 def _print_comparison(results: dict[str, RetrievalComparison], top_k: int) -> None:
+    """Format and print the side-by-side pipeline metrics table and top retrieved snippets."""
     print(f"\n=== Retrieval Comparison (top_k={top_k}) ===")
     header = f"{'Pipeline':<14} {'Hits':>4} {'Latency(ms)':>12} {'TopScore':>10} {'AvgScore':>10} {'UniqueDocs':>10}"
     print(header)
@@ -239,6 +246,7 @@ def _print_comparison(results: dict[str, RetrievalComparison], top_k: int) -> No
 
 
 def main(argv: Optional[list[str]] = None) -> int:
+    """Entry point for CLI retrieval, comparison, and RAG question answering."""
     ap = _build_parser()
     args = ap.parse_args(argv)
 

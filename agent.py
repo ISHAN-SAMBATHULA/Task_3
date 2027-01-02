@@ -22,6 +22,7 @@ from rag.tools import build_default_registry
 
 
 def _build_parser() -> argparse.ArgumentParser:
+    """Construct the CLI argument parser for single-agent execution and tool inspection."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("query", nargs="?", help="Task or question for the single agent")
     ap.add_argument("--list-tools", action="store_true", help="List available tools and parameter schemas")
@@ -40,6 +41,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _print_step(step: AgentStep) -> None:
+    """Print one formatted tool-execution step and truncated observation to stdout."""
     status = "OK" if step.ok else "ERR"
     args_str = json.dumps(step.arguments, ensure_ascii=False)
     print(f"  [step {step.step}] {step.tool_name}({args_str}) -> {status} ({step.duration_ms:.1f}ms)", flush=True)
@@ -48,6 +50,7 @@ def _print_step(step: AgentStep) -> None:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
+    """CLI entry point for listing tools, offline demos, and single/interactive agent queries."""
     ap = _build_parser()
     args = ap.parse_args(argv)
 
@@ -120,6 +123,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
 
 def _run_session(agent: SingleAgent, args: argparse.Namespace) -> int:
+    """Run either a single-turn query or an interactive multi-turn REPL loop."""
     cb = _print_step if args.trace else None
     if not args.interactive:
         res = agent.run(args.query, on_step=cb)

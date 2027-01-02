@@ -38,9 +38,12 @@ DIM = 64
 
 
 class FakeEmbedClient:
+    """Deterministic character-hash embedder used to seed VectorStore offline."""
+
     dim = DIM
 
     def embed(self, texts, task_type="RETRIEVAL_DOCUMENT", progress=None):
+        """Return L2-normalized float32 embeddings without external API calls."""
         out = np.zeros((len(texts), DIM), dtype=np.float32)
         for i, t in enumerate(texts):
             for idx, ch in enumerate(t.lower()):
@@ -51,6 +54,7 @@ class FakeEmbedClient:
 
 
 def _assert_raises(exc_type: type[BaseException], fn, *args, **kwargs) -> BaseException:
+    """Assert that calling fn raises exc_type and return the caught exception."""
     try:
         fn(*args, **kwargs)
     except exc_type as exc:
@@ -64,6 +68,7 @@ def _assert_raises(exc_type: type[BaseException], fn, *args, **kwargs) -> BaseEx
 # 1. Basic utility tools & security guardrails
 # ---------------------------------------------------------------------------
 def test_calculator_math_and_security():
+    """Verify AST-based safe math evaluation and rejection of code-injection or DoS expressions."""
     assert safe_calculate("sqrt(144) * 25 + 10")["result"] == 310
     assert safe_calculate("round(pi, 4)")["result"] == 3.1416
     assert safe_calculate("2 ** 10")["result"] == 1024
@@ -85,6 +90,7 @@ def test_calculator_math_and_security():
 
 
 def test_datetime_unit_converter_text_and_json_tools():
+    """Verify datetime, unit conversion, text analysis, and JSON path inspection tools."""
     dt = current_datetime_tool(5.5)
     assert len(dt["date"]) == 10 and dt["utc_offset_hours"] == 5.5
     _assert_raises(ValueError, current_datetime_tool, 20.0)
@@ -112,6 +118,7 @@ def test_datetime_unit_converter_text_and_json_tools():
 # 2. ToolRegistry validation, truncation, secret redaction & RAG tools
 # ---------------------------------------------------------------------------
 def test_tool_registry_validation_redaction_and_rag_tools():
+    """Verify ToolRegistry schema export, argument coercion, output truncation, redaction, and RAG tools."""
     with tempfile.TemporaryDirectory() as d:
         s = replace(
             Settings.from_env(),
@@ -179,26 +186,33 @@ def test_tool_registry_validation_redaction_and_rag_tools():
 # 3. SingleAgent native tool-calling, ReAct fallback, guardrails & history
 # ---------------------------------------------------------------------------
 class _ScriptedToolClient:
+    """Mock tool-calling client returning pre-scripted ToolTurnResponse turns."""
+
     def __init__(self, turns: list[ToolTurnResponse]):
         self.turns = list(turns)
         self.seen_messages: list[list[dict]] = []
 
     def generate_with_tools(self, messages, tools, *, system=None, temperature=0.2):
+        """Record message history and yield the next scripted turn."""
         self.seen_messages.append(list(messages))
         return self.turns.pop(0)
 
 
 class _TextOnlyReActClient:
+    """Mock text-only LLM client exercising SingleAgent's JSON ReAct fallback loop."""
+
     def __init__(self, replies: list[str]):
         self.replies = list(replies)
         self.prompts: list[str] = []
 
     def generate(self, prompt, system=None, temperature=0.0):
+        """Record prompt and return the next scripted JSON ReAct response."""
         self.prompts.append(prompt)
         return self.replies.pop(0)
 
 
 def test_single_agent_native_tool_loop_and_prompt_isolation():
+    """Verify multi-tool execution, history forwarding, and <tool_output> prompt-injection framing."""
     reg = build_default_registry(include_rag=False)
     # Also register a tool returning prompt-injection text to verify <tool_output> framing
     reg.register(
@@ -242,6 +256,7 @@ def test_single_agent_native_tool_loop_and_prompt_isolation():
 
 
 def test_single_agent_react_fallback_and_step_limits():
+    """Verify ReAct JSON fallback and max_steps / max_tool_calls termination guardrails."""
     reg = build_default_registry(include_rag=False)
     react_client = _TextOnlyReActClient(
         [
@@ -292,6 +307,7 @@ def test_single_agent_react_fallback_and_step_limits():
 # 4. Client native tool-calling adapters (Gemini & OpenAI-compatible/Spark)
 # ---------------------------------------------------------------------------
 def test_openai_compatible_and_gemini_generate_with_tools():
+    """Verify native tool-call payload building and parsing for Spark and Gemini clients."""
     reg = build_default_registry(include_rag=False, enabled_tools=["calculator"])
     schemas = reg.to_openai_tools()
 
@@ -355,6 +371,7 @@ def test_openai_compatible_and_gemini_generate_with_tools():
 # 5. Offline RuleBasedDemoClient & agent.py CLI
 # ---------------------------------------------------------------------------
 def test_offline_demo_client_and_agent_cli():
+    """Verify agent.py --list-tools, --offline-demo multi-tool execution, and missing-key handling."""
     with tempfile.TemporaryDirectory() as d:
         s = Settings(api_key="", spark_api_key="", data_dir=Path(d), embed_dim=DIM)
 

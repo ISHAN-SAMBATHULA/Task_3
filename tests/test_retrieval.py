@@ -62,6 +62,7 @@ class FakeClient:
         self.generate_calls: list[str] = []
 
     def embed(self, texts, task_type="RETRIEVAL_DOCUMENT", progress=None):
+        """Return deterministic L2-normalized bag-of-words embeddings."""
         texts_list = list(texts)
         self.embed_calls.append((texts_list, task_type))
         out = np.zeros((len(texts_list), DIM), dtype=np.float32)
@@ -73,16 +74,19 @@ class FakeClient:
         return out / norms
 
     def generate(self, prompt, system=None, temperature=0.0):
+        """Record the prompt and return either a dynamic callback result or canned reply."""
         self.generate_calls.append(prompt)
         if self.generate_fn is not None:
             return self.generate_fn(prompt, system=system, temperature=temperature)
         return self.generate_reply
 
     def generate_stream(self, prompt, system=None, temperature=0.2):
+        """Yield a deterministic single-chunk answer stream for offline CLI tests."""
         yield "fake answer [1]"
 
 
 def make_settings(tmp: Path, **overrides) -> Settings:
+    """Build isolated Settings pointing at a temp directory with deterministic test defaults."""
     params = {
         "api_key": "",
         "spark_api_key": "",
@@ -101,6 +105,7 @@ def make_settings(tmp: Path, **overrides) -> Settings:
 
 
 def _assert_raises(exc_type: type[BaseException], fn, *args, **kwargs) -> BaseException:
+    """Assert that calling fn(*args, **kwargs) raises exc_type and return the exception."""
     try:
         fn(*args, **kwargs)
     except exc_type as exc:
@@ -193,6 +198,7 @@ def _invoke_query_cli(
                     stack.enter_context(patch("query.GeminiClient", return_value=client))
         stack.enter_context(contextlib.redirect_stdout(buf_out))
         stack.enter_context(contextlib.redirect_stderr(buf_err))
+        # Support both main(argv) test injection and direct CLI sys.argv parsing
         sig = inspect.signature(query_cli.main)
         try:
             if len(sig.parameters) >= 1:
@@ -208,6 +214,7 @@ def _invoke_query_cli(
 # 1. Registry & Factory
 # ---------------------------------------------------------------------------
 def test_registry_and_factory():
+    """Verify pipeline registry ordering, shared BM25 wiring, and strict override validation."""
     expected_order = ["hybrid", "dense", "sparse", "mmr", "rerank", "multi_query"]
     names = list_retrieval_pipelines()
     assert names == expected_order
@@ -266,6 +273,7 @@ def test_registry_and_factory():
 # 2. All 6 Pipelines (Dense, Sparse, Hybrid, MMR, Rerank, Multi-Query)
 # ---------------------------------------------------------------------------
 def test_dense_and_sparse_pipelines():
+    """Verify pure FAISS dense search and zero-key offline BM25 sparse retrieval."""
     with tempfile.TemporaryDirectory() as d:
         s = make_settings(Path(d))
         client = FakeClient()
@@ -298,6 +306,7 @@ def test_dense_and_sparse_pipelines():
 
 
 def test_hybrid_pipeline_rrf_weighted_and_offline_alpha_zero():
+    """Verify RRF/weighted fusion modes across alpha values, including offline alpha=0.0."""
     with tempfile.TemporaryDirectory() as d:
         s = make_settings(Path(d))
         client = FakeClient()
@@ -328,6 +337,7 @@ def test_hybrid_pipeline_rrf_weighted_and_offline_alpha_zero():
 
 
 def test_mmr_diversity_and_offline_mode():
+    """Verify MMR diversity promotion vs. pure relevance, offline fallback, and lambda bounds."""
     with tempfile.TemporaryDirectory() as d:
         s = make_settings(Path(d))
         with VectorStore(s.index_dir, DIM) as store:
@@ -380,6 +390,7 @@ def test_mmr_diversity_and_offline_mode():
 
 
 def test_rerank_local_offline_and_llm_mock_with_fallback():
+    """Verify two-stage local cross-signal reranking, mocked LLM rerank, and error fallback."""
     with tempfile.TemporaryDirectory() as d:
         s = make_settings(Path(d))
         seed_client = FakeClient()
@@ -396,7 +407,7 @@ def test_rerank_local_offline_and_llm_mock_with_fallback():
             assert d0["pipeline"] == "rerank"
             assert d0["rerank_score"] == round(off_hits[0].rerank_score, 4)
 
-            # Mocked LLM rerank boosts a lower-ranked passage to #1
+            # Mocked LLM rerank boosts a lower-ranked passage to #1 via XML-tagged passage IDs
             def fake_rerank_gen(prompt, **_kwargs):
                 passages = re.findall(r'<passage id="(\d+)">(.*?)</passage>', prompt, flags=re.DOTALL)
                 scored = []
@@ -431,6 +442,7 @@ def test_rerank_local_offline_and_llm_mock_with_fallback():
 
 
 def test_multi_query_batched_embed_llm_expansion_and_offline():
+    """Verify single-batch query embedding, local/LLM query expansion, and num_queries bounds."""
     with tempfile.TemporaryDirectory() as d:
         s = make_settings(Path(d), multi_query_count=3)
         seed_client = FakeClient()
@@ -488,6 +500,7 @@ def test_multi_query_batched_embed_llm_expansion_and_offline():
 # 3. Metadata & Score Filters
 # ---------------------------------------------------------------------------
 def test_metadata_and_score_filters():
+    """Verify doc_filter, case-insensitive strategy_filter, and min_score across all 6 pipelines."""
     with tempfile.TemporaryDirectory() as d:
         s = make_settings(Path(d))
         client = FakeClient()
@@ -554,6 +567,7 @@ def test_metadata_and_score_filters():
 # 4. Query & Parameter Validation
 # ---------------------------------------------------------------------------
 def test_query_and_parameter_validation():
+    """Verify sanitize_query control-char stripping, length caps, and top_k/alpha/fusion bounds."""
     # sanitize_query
     _assert_raises(TypeError, sanitize_query, None)
     _assert_raises(TypeError, sanitize_query, 12345)
@@ -595,6 +609,7 @@ def test_query_and_parameter_validation():
 # 5. compare_retrievers() & RAGPipeline.compare_retrieval()
 # ---------------------------------------------------------------------------
 def test_compare_retrievers_and_rag_pipeline():
+    """Verify compare_retrievers() shared embedding optimization, offline subset, and RAGPipeline wrapper."""
     with tempfile.TemporaryDirectory() as d:
         s = make_settings(Path(d))
         client = FakeClient()
@@ -657,6 +672,7 @@ def test_compare_retrievers_and_rag_pipeline():
 # 6. evaluate_retrieval()
 # ---------------------------------------------------------------------------
 def test_evaluate_retrieval_metrics():
+    """Verify HitRate@K, Recall@K, MRR@K, and NDCG@K formulas against controlled relevance labels."""
     with tempfile.TemporaryDirectory() as d:
         s = make_settings(Path(d))
         seed_client = FakeClient()
@@ -729,6 +745,7 @@ def test_evaluate_retrieval_metrics():
 # 7. CLI Integration (query.py)
 # ---------------------------------------------------------------------------
 def test_query_cli_offline_modes():
+    """Verify query.py executes sparse, alpha=0.0, rerank, multi_query, filters, and --compare offline."""
     with tempfile.TemporaryDirectory() as d:
         s = make_settings(Path(d))
         seed_client = FakeClient()
@@ -771,6 +788,7 @@ def test_query_cli_offline_modes():
 
 
 def test_query_cli_mocked_client_and_error_redaction():
+    """Verify query.py with mocked online/Spark clients, LLM flags, and secret redaction on errors."""
     with tempfile.TemporaryDirectory() as d:
         secret_gem = "AIzaSyFakeSecretKey12345678901234567890"
         secret_sp = "sk-fake-spark-secret-1234567890123456"
@@ -815,7 +833,7 @@ def test_query_cli_mocked_client_and_error_redaction():
         for p in ("hybrid", "dense", "sparse", "mmr", "rerank", "multi_query"):
             assert p in out_cmp
 
-        # Error handling & secret redaction (both invalid parameter and client failure)
+        # Verify secrets are redacted across both stdout and stderr on error exit
         def failing_client(_settings):
             raise ValueError(f"Auth failed Bearer {secret_sp} using {secret_gem}")
 
@@ -864,6 +882,7 @@ def test_query_cli_mocked_client_and_error_redaction():
 
 
 def test_query_cli_boundary_and_validation_regressions():
+    """Verify query.py rejects missing questions, NaN/out-of-range alpha, and top_k=0 cleanly."""
     with tempfile.TemporaryDirectory() as d:
         s = make_settings(Path(d))
         seed_client = FakeClient()
